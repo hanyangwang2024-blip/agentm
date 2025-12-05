@@ -21,7 +21,7 @@ from functools import partial
 import os
 from agent_system.environments.prompts import *
 from agent_system.environments.base import EnvironmentManagerBase, to_numpy
-from agent_system.memory import SimpleMemory, SearchMemory
+from agent_system.memory import SimpleMemory, SearchMemory, RAGMemory
 from omegaconf import OmegaConf
 
 def parse_gamefile(infos):
@@ -132,7 +132,25 @@ class SearchEnvironmentManager(EnvironmentManagerBase):
 
 class AlfWorldEnvironmentManager(EnvironmentManagerBase):
     def __init__(self, envs, projection_f, config):
-        self.memory = SimpleMemory()
+        # Initialize memory based on configuration
+        if hasattr(config.env, 'use_rag_memory') and config.env.use_rag_memory:
+            # Use RAG memory with configurable parameters
+            max_recent_length = getattr(config.env, 'max_memory_length', 20)
+            use_simple_similarity = getattr(config.env, 'rag_use_simple_similarity', False)
+            self.memory = RAGMemory(
+                max_recent_length=max_recent_length,
+                use_simple_similarity=use_simple_similarity,
+                embedding_model_name=getattr(config.env, 'rag_embedding_model', 'BAAI/bge-large-zh-v1.5'),
+                query_instruction=getattr(config.env, 'rag_query_instruction', "为这个句子生成表示以用于检索相关文章："),
+                use_fp16=getattr(config.env, 'rag_use_fp16', True),
+            )
+            self.use_rag = True
+            self.rag_retrieval_top_k = getattr(config.env, 'rag_retrieval_top_k', 10)
+        else:
+            # Use simple memory with optional max length
+            max_length = getattr(config.env, 'max_memory_length', None)
+            self.memory = SimpleMemory(max_length=max_length)
+            self.use_rag = False
         super().__init__(envs, projection_f, config)
     
     def reset(self, kwargs):
@@ -150,7 +168,12 @@ class AlfWorldEnvironmentManager(EnvironmentManagerBase):
     def step(self, text_actions: List[str]):
         actions, valids = self.projection_f(text_actions, self.envs.get_admissible_commands)
         text_obs, image_obs, rewards, dones, infos = self.envs.step(actions)
-        self.memory.store({'text_obs': self.pre_text_obs, 'action': actions})
+        # Store memory with proper keys for RAG if needed
+        if self.use_rag:
+            self.memory.store({'text_obs': self.pre_text_obs, 'action': actions}, 
+                            obs_key='text_obs', action_key='action')
+        else:
+            self.memory.store({'text_obs': self.pre_text_obs, 'action': actions})
         self.pre_text_obs = text_obs
 
         full_text_obs = self.build_text_obs(text_obs, self.envs.get_admissible_commands)
@@ -183,10 +206,24 @@ class AlfWorldEnvironmentManager(EnvironmentManagerBase):
         """
         postprocess_text_obs = []
         if not init and self.config.env.history_length > 0:
-            memory_contexts, valid_lens = self.memory.fetch(
+            if self.use_rag:
+                # Use RAG memory with retrieval
+                query_texts = [f"{self.tasks[i]} {text_obs[i]}" for i in range(len(text_obs))]
+                memory_contexts, valid_lens = self.memory.fetch(
                     self.config.env.history_length,
                     obs_key="text_obs",
-                    action_key="action")
+                    action_key="action",
+                    enable_retrieval=True,
+                    query_texts=query_texts,
+                    retrieval_top_k=self.rag_retrieval_top_k
+                )
+            else:
+                # Use simple memory
+                memory_contexts, valid_lens = self.memory.fetch(
+                    self.config.env.history_length,
+                    obs_key="text_obs",
+                    action_key="action"
+                )
             
         for i in range(len(text_obs)):
             # exclude 'help' in admissible_actions[i]

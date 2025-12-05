@@ -1,12 +1,22 @@
 set -x
 ENGINE=${1:-vllm}
-export VLLM_ATTENTION_BACKEND=XFORMERS
+export CUDA_VISIBLE_DEVICES=3,4
+
 
 num_cpus_per_env_worker=0.1 # The CPU resource allocated for each environment worker. If you want to use less CPU resources, you can decrease this value.
 
 train_data_size=16
 val_data_size=128
 group_size=8
+
+# Memory configuration
+max_memory_length=20        # Maximum number of memories to keep (固定长度)
+history_length=5            # Number of recent memories to show in context
+use_rag_memory=True         # Enable RAG memory (set to False to use SimpleMemory)
+rag_retrieval_top_k=10      # Number of relevant memories to retrieve via RAG
+rag_use_simple_similarity=False  # Use embedding-based retrieval (True for simple text similarity)
+rag_embedding_model="BAAI/bge-large-zh-v1.5"  # Embedding model for RAG
+rag_use_fp16=True           # Use FP16 for faster embedding computation
 
 # We only use data preparation to indicate the modality and the data size.
 python3 -m examples.data_preprocess.prepare \
@@ -55,6 +65,13 @@ python3 -m verl.trainer.main_ppo \
     env.max_steps=50 \
     env.rollout.n=$group_size \
     env.resources_per_worker.num_cpus=$num_cpus_per_env_worker \
+    env.max_memory_length=$max_memory_length \
+    env.history_length=$history_length \
+    env.use_rag_memory=$use_rag_memory \
+    env.rag_retrieval_top_k=$rag_retrieval_top_k \
+    env.rag_use_simple_similarity=$rag_use_simple_similarity \
+    env.rag_embedding_model=$rag_embedding_model \
+    env.rag_use_fp16=$rag_use_fp16 \
     trainer.critic_warmup=0 \
     trainer.logger=['console','wandb'] \
     trainer.project_name='verl_agent_alfworld' \
